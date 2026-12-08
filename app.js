@@ -181,11 +181,18 @@ app.post('/user/register', async (request, response) => {
             VALUES (?, ?, ?);
         `
 
-        await db.run(registerQuery, [
+       const result = await db.run(registerQuery, [
             cleanUsername,
             cleanName,
             hashedPassword
         ])
+
+        // లైవ్‌లో ఉన్న యూజర్స్‌కి కొత్త కాంటాక్ట్ వెంటనే కనిపించడానికి
+        io.emit('new_user_registered', {
+            id: result.lastID,
+            username: cleanUsername,
+            name: cleanName
+        })
 
         return response.status(201).send({
             message: 'New User Created Successfully'
@@ -364,7 +371,25 @@ io.on('connection', (socket) => {
     onlineUser.set(userId, socket.id)
     console.log(`User Online: ${socket.user.username} (Socket ID: ${socket.id})`)
 
-    // Message sending and receiving
+    // 1. అందరికీ అప్‌డేటెడ్ ఆన్లైన్ యూజర్స్ IDs పంపడం
+    io.emit('online_users', Array.from(onlineUser.keys()))
+
+    // 2. Typing indicator పంపడం
+    socket.on('typing', ({ receiver_id }) => {
+        const receiverSocketId = onlineUser.get(Number(receiver_id))
+        if (receiverSocketId) {
+            io.to(receiverSocketId).emit('user_typing', { sender_id: userId })
+        }
+    })
+
+    socket.on('stop_typing', ({ receiver_id }) => {
+        const receiverSocketId = onlineUser.get(Number(receiver_id))
+        if (receiverSocketId) {
+            io.to(receiverSocketId).emit('user_stop_typing', { sender_id: userId })
+        }
+    })
+
+    // 3. Message sending and receiving
     socket.on('send_message', async (data) => {
         try {
             const { receiver_id, content } = data
@@ -375,7 +400,6 @@ io.on('connection', (socket) => {
 
             const cleanContent = content.trim()
 
-            // 1. Store message in Database
             const insertQuery = `
                 INSERT INTO messages (sender_id, receiver_id, content)
                 VALUES (?, ?, ?);
@@ -394,13 +418,11 @@ io.on('connection', (socket) => {
                 created_at: new Date().toISOString()
             }
 
-            // 2. Deliver to receiver if online
             const receiverSocketId = onlineUser.get(targetReceiverId)
             if (receiverSocketId) {
                 io.to(receiverSocketId).emit('receive_message', messagePayload)
             }
 
-            // 3. Sender confirmation (for real-time UI update on sender device)
             socket.emit('message_sent', messagePayload)
 
         } catch (error) {
@@ -408,12 +430,12 @@ io.on('connection', (socket) => {
         }
     })
 
-    // Handle user disconnect
+    // 4. Handle user disconnect
     socket.on('disconnect', () => {
-    // ప్రస్తుతం క్లోజ్ అయిన socket.id మరియు onlineUser మ్యాప్‌లో ఉన్న socket.id ఒకటే అయితేనే డిలీట్ చేయాలి
-    if (onlineUser.get(userId) === socket.id) {
-        onlineUser.delete(userId)
-    }
-    console.log(`User Disconnected: ${socket.user.username} (Socket ID: ${socket.id})`)
-})
+        if (onlineUser.get(userId) === socket.id) {
+            onlineUser.delete(userId)
+            io.emit('online_users', Array.from(onlineUser.keys()))
+        }
+        console.log(`User Disconnected: ${socket.user.username} (Socket ID: ${socket.id})`)
+    })
 })
